@@ -14,7 +14,6 @@ dependencies = [
   "pypdf>=5",
   "python-docx>=1.1",
   "trafilatura>=2",
-  "ddgs>=9",
 ]
 
 [project.optional-dependencies]

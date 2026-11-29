@@ -18,7 +18,7 @@ for a message.
 | Memory | "remember that …" saves a fact. View, edit and delete facts in the UI. Optional automatic fact extraction. Secrets are never stored. Per-chat **No memory** switch |
 | Modes | General, Code review, Java / Spring design, Write tests, Debug, Interview drill, Notes to actions, Explain simply |
 | Tools | Exact calculator and current date/time through Ollama tool calling (no `eval`, no code execution) |
-| Web search | Optional per message, through `ddgs`; pages are cleaned and cited like documents |
+| Web search | Optional per message, through your own SearXNG or the official Brave Search API; pages are cleaned and cited like documents |
 | Chat history | Full-text search, rename, delete, export to Markdown |
 | Speed | Stable prompt prefix so Ollama reuses its cache, model kept warm (`keep_alive`), embedding cache, incremental re-indexing, history trimmed to the context window, tokens/s shown per reply |
 | Safety | Binds to `127.0.0.1`, blocks cross-site and foreign-host requests, folder allowlist, sanitised Markdown, strict Content-Security-Policy, sources treated as untrusted text |
@@ -72,6 +72,18 @@ Copy `.env.example` to `.env`, or set environment variables.
 | `ADIGPT_MIN_SIMILARITY` | `0.25` | Relevance floor for retrieved passages; tune it with the evaluation below |
 | `ADIGPT_TOP_K` | `6` | Passages given to the model |
 | `ADIGPT_DATA_DIR` | `./data` | SQLite database and uploaded files |
+| `ADIGPT_WEB_BACKEND` | `searxng` | Web search backend: `searxng` or `brave` |
+| `ADIGPT_SEARXNG_URL` | *(none)* | Your SearXNG instance, for example `http://127.0.0.1:8888` (enable the `json` format in its settings) |
+| `BRAVE_SEARCH_API_KEY` | *(none)* | Key for the official Brave Search API. Keep it in `.env` or the environment, never in the repository |
+
+**Web search, step by step.**
+
+1. Run SearXNG on your machine, for example with its official container image (`docker run -p 8888:8080 searxng/searxng`).
+2. In its `settings.yml`, set `search.formats: [html, json]`, then restart it.
+3. Set `ADIGPT_SEARXNG_URL=http://127.0.0.1:8888` in `.env`.
+4. Turn on **Web** for a message.
+
+Result pages are fetched only from public addresses (never localhost or your local network), and every redirect is checked again.
 | `ADIGPT_HOST` / `ADIGPT_PORT` | `127.0.0.1` / `8000` | Where the app listens. There is no login, so keep it on localhost |
 
 ## Using it
@@ -122,7 +134,7 @@ browser ── fetch + SSE ──> FastAPI (adigpt/main.py)
                              ├─ rag.py      parsing, chunking (~400 tokens), FTS5 + vectors, RRF
                              ├─ memory.py   user facts, secret filter, optional extraction
                              ├─ tools.py    calculator, date/time
-                             ├─ web.py      ddgs search + trafilatura page cleaning
+                             ├─ web.py      SearXNG / Brave search, public-only page fetch, trafilatura cleaning
                              ├─ ollama.py   /api/chat (NDJSON stream), /api/embed, /api/show
                              └─ db.py       SQLite: WAL, FTS5, embeddings as float32 blobs
 ```
@@ -152,7 +164,7 @@ docs/            research behind the defaults
 - Scanned PDFs need OCR first; only embedded text is read.
 - Files over 5 MB are skipped.
 - Long conversations drop their oldest turns once the context budget is full (no summaries yet).
-- Web search depends on `ddgs`, which scrapes public search engines and can be rate limited.
+- Web search needs your own SearXNG instance or a Brave Search API key (paid after the monthly credits).
 
 ## License
 
