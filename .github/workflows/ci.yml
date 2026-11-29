@@ -12,5 +12,6 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: python scripts/check_vendor.py
       - run: pytest -q
       - run: python eval/run_eval.py --offline

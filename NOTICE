@@ -1,0 +1,10 @@
+adi-gpt
+Copyright 2026 Aditya Tripathi
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes unmodified copies of third-party front-end libraries in static/vendor/,
+each under its own license (see static/vendor/VENDOR.md):
+- marked 18.2.1 (MIT)
+- DOMPurify 3.4.18 (Apache-2.0 or MPL-2.0)
+- highlight.js 11.12.0 (BSD-3-Clause)

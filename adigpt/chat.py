@@ -91,40 +91,18 @@ class ChatEngine:
         # "remember that ..." is handled deterministically, without a model call.
         fact = None if req.regenerate else explicit_fact(message)
         if fact:
-            if incognito:
-                text = "This chat has memory turned off, so I didn't save that."
-            elif looks_secret(fact):
-                text = "I didn't save that: it looks like a secret, and I never store those."
-            elif self.memory.add(fact, source="chat"):
-                text = f"Saved to memory: “{fact[:300]}”. You can edit or delete it under Memory."
-            else:
-                text = "That's already in memory."
-            async for ev in self._finish_static(conv_id, text, {"memory": True}):
+            reply = self._remember(fact, incognito)
+            async for ev in self._finish_static(conv_id, reply, {"memory": True}):
                 yield ev
             return
 
         # ---- gather sources (documents and/or web) ---------------------
-        sources: list[dict] = []
         grounded = req.use_docs or req.use_web
-        if req.use_docs:
-            try:
-                hits = await self.retriever.search(message)
-                sources += [h for h in hits if h["relevant"]]
-            except OllamaError as exc:
-                yield {"type": "warning", "message": f"Document search failed: {exc}"}
-        if req.use_web:
-            try:
-                search = self.web_search
-                if search is None:
-                    from .web import web_search as search
-                sources += await search(message)
-            except Exception as exc:  # noqa: BLE001 - search providers fail in many ways
-                yield {"type": "warning", "message": f"Web search failed: {type(exc).__name__}"}
+        sources, warnings = await self._gather_sources(req, message)
+        for warning in warnings:
+            yield {"type": "warning", "message": warning}
         sources = self._fit_sources(sources, s["num_ctx"])
-        public = [{"n": i, "title": x["title"], "heading": x.get("heading", ""),
-                   "url": x.get("url"), "path": x.get("path"), "kind": x.get("kind", "doc"),
-                   "similarity": x.get("similarity"), "preview": x["text"][:400]}
-                  for i, x in enumerate(sources, 1)]
+        public = _public_sources(sources)
         if grounded:
             yield {"type": "sources", "sources": public}
         if grounded and not sources and req.strict:
@@ -134,41 +112,9 @@ class ChatEngine:
             return
 
         # ---- build the prompt (stable prefix first, volatile parts last) ----
-        memories = [] if incognito else self.memory.for_prompt()
-        system = prompts.system_prompt(req.mode, memories, s["custom_instructions"])
-        user_content = message
-        if sources:
-            user_content += ("\n\n" + prompts.grounding_rules(req.strict) + "\n\n"
-                             + format_sources(sources))
-        elif grounded:
-            user_content += ("\n\n(No relevant sources were found. Say so in one line, then "
-                             "answer from general knowledge and flag any uncertainty.)")
-        history = [m for m in self.db.messages(conv_id)][:-1]
-        budget = int((s["num_ctx"] - ANSWER_RESERVE_TOKENS) * CHARS_PER_TOKEN)
-        budget -= len(system) + len(user_content)
-        kept: list[dict] = []
-        for m in reversed(history):
-            if m["role"] not in ("user", "assistant") or not m["content"]:
-                continue
-            budget -= len(m["content"])
-            if budget < 0:
-                break
-            kept.append({"role": m["role"], "content": m["content"]})
-        messages = [{"role": "system", "content": system}, *reversed(kept),
-                    {"role": "user", "content": user_content}]
-
+        messages = self._messages(req, s, conv_id, message, sources, grounded, incognito)
         model = s["chat_model"]
-        caps = await self.ollama.capabilities(model)
-        mode_temp = prompts.MODES.get(req.mode, prompts.MODES["general"])["temperature"]
-        temperature = s["temperature"] if s["temperature"] is not None else mode_temp
-        if sources:
-            temperature = min(float(temperature), 0.2)
-        payload: dict = {"model": model, "keep_alive": self.cfg.keep_alive,
-                         "options": {"temperature": temperature, "num_ctx": s["num_ctx"]}}
-        if "thinking" in caps:
-            payload["think"] = bool(req.think)
-        if s["tools_enabled"] and "tools" in caps:
-            payload["tools"] = TOOL_SPECS
+        payload = self._payload(req, s, bool(sources), await self.ollama.capabilities(model))
 
         # ---- generate, running tool calls between rounds --------------
         answer, thinking, tool_log = "", "", []
@@ -196,18 +142,11 @@ class ChatEngine:
                 if not calls:
                     break
                 messages.append({"role": "assistant", "content": round_text, "tool_calls": calls})
-                for call in calls:
-                    fn = call.get("function") or {}
-                    name, args = fn.get("name", ""), fn.get("arguments") or {}
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except ValueError:
-                            args = {}
-                    result = run_tool(name, args)
-                    tool_log.append({"name": name, "arguments": args, "result": result})
-                    yield {"type": "tool", "name": name, "arguments": args, "result": result}
-                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                for entry in _run_tool_calls(calls):
+                    tool_log.append(entry)
+                    yield {"type": "tool", **entry}
+                    messages.append({"role": "tool", "tool_name": entry["name"],
+                                     "content": entry["result"]})
             else:
                 yield {"type": "warning", "message": "Stopped after too many tool calls."}
         except OllamaError as exc:
@@ -247,6 +186,75 @@ class ChatEngine:
             self._background.add(task)
             task.add_done_callback(self._background.discard)
 
+    # ---- steps of `stream` that do not stream ------------------------------
+    def _remember(self, fact: str, incognito: bool) -> str:
+        """Handles "remember that ..." without a model call; returns the reply."""
+        if incognito:
+            return "This chat has memory turned off, so I didn't save that."
+        if looks_secret(fact):
+            return "I didn't save that: it looks like a secret, and I never store those."
+        if self.memory.add(fact, source="chat"):
+            return f"Saved to memory: “{fact[:300]}”. You can edit or delete it under Memory."
+        return "That's already in memory."
+
+    async def _gather_sources(self, req: ChatRequest, message: str) -> tuple[list[dict], list[str]]:
+        """Document and/or web sources for the message, plus warnings for the ones that failed."""
+        sources: list[dict] = []
+        warnings: list[str] = []
+        if req.use_docs:
+            try:
+                sources += [h for h in await self.retriever.search(message) if h["relevant"]]
+            except OllamaError as exc:
+                warnings.append(f"Document search failed: {exc}")
+        if req.use_web:
+            try:
+                search = self.web_search
+                if search is None:
+                    from .web import web_search as search
+                sources += await search(message)
+            except Exception as exc:  # noqa: BLE001 - search providers fail in many ways
+                warnings.append(f"Web search failed: {type(exc).__name__}")
+        return sources, warnings
+
+    def _messages(self, req: ChatRequest, s: dict, conv_id: int, message: str, sources: list[dict],
+                  grounded: bool, incognito: bool) -> list[dict]:
+        """System prompt (stable prefix first, for Ollama's cache), history that fits, then the question."""
+        memories = [] if incognito else self.memory.for_prompt()
+        system = prompts.system_prompt(req.mode, memories, s["custom_instructions"])
+        user_content = message
+        if sources:
+            user_content += ("\n\n" + prompts.grounding_rules(req.strict) + "\n\n"
+                             + format_sources(sources))
+        elif grounded:
+            user_content += ("\n\n(No relevant sources were found. Say so in one line, then "
+                             "answer from general knowledge and flag any uncertainty.)")
+        budget = int((s["num_ctx"] - ANSWER_RESERVE_TOKENS) * CHARS_PER_TOKEN)
+        budget -= len(system) + len(user_content)
+        kept: list[dict] = []
+        for m in reversed(self.db.messages(conv_id)[:-1]):
+            if m["role"] not in ("user", "assistant") or not m["content"]:
+                continue
+            budget -= len(m["content"])
+            if budget < 0:
+                break
+            kept.append({"role": m["role"], "content": m["content"]})
+        return [{"role": "system", "content": system}, *reversed(kept),
+                {"role": "user", "content": user_content}]
+
+    def _payload(self, req: ChatRequest, s: dict, has_sources: bool, caps: list[str]) -> dict:
+        """Model options: mode temperature (max 0.2 with sources), thinking, tools."""
+        mode_temp = prompts.MODES.get(req.mode, prompts.MODES["general"])["temperature"]
+        temperature = s["temperature"] if s["temperature"] is not None else mode_temp
+        if has_sources:
+            temperature = min(float(temperature), 0.2)
+        payload: dict = {"model": s["chat_model"], "keep_alive": self.cfg.keep_alive,
+                         "options": {"temperature": temperature, "num_ctx": s["num_ctx"]}}
+        if "thinking" in caps:
+            payload["think"] = bool(req.think)
+        if s["tools_enabled"] and "tools" in caps:
+            payload["tools"] = TOOL_SPECS
+        return payload
+
     async def _finish_static(self, conv_id: int, text: str, meta: dict) -> AsyncIterator[dict]:
         yield {"type": "token", "text": text}
         mid = self.db.add_message(conv_id, "assistant", text, meta)
@@ -277,4 +285,26 @@ def _stats(chunk: dict, prev: dict) -> dict:
         out["tokens_per_second"] = round(chunk["eval_count"] / dur * 1e9, 1)
     if chunk.get("load_duration"):
         out["load_seconds"] = round(chunk["load_duration"] / 1e9, 2)
+    return out
+
+
+def _public_sources(sources: list[dict]) -> list[dict]:
+    """What the UI shows for each source (numbered like the [S1] citations)."""
+    return [{"n": i, "title": x["title"], "heading": x.get("heading", ""), "url": x.get("url"),
+             "path": x.get("path"), "kind": x.get("kind", "doc"), "similarity": x.get("similarity"),
+             "preview": x["text"][:400]} for i, x in enumerate(sources, 1)]
+
+
+def _run_tool_calls(calls: list[dict]) -> list[dict]:
+    """Runs the model's tool calls; arguments may arrive as a dict or a JSON string."""
+    out = []
+    for call in calls:
+        fn = call.get("function") or {}
+        name, args = fn.get("name", ""), fn.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        out.append({"name": name, "arguments": args, "result": run_tool(name, args)})
     return out
