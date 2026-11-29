@@ -1,5 +1,8 @@
 # adi-gpt
 
+[![CI](https://github.com/Adit12T/adi-gpt/actions/workflows/ci.yml/badge.svg)](https://github.com/Adit12T/adi-gpt/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A private personal assistant that runs on your own machine. A FastAPI backend talks to
 [Ollama](https://ollama.com), everything is stored in one SQLite file, and the chat UI is a
 plain web page with no build step. Nothing leaves your computer unless you switch on **Web**
@@ -89,6 +92,7 @@ Copy `.env.example` to `.env`, or set environment variables.
 ```bash
 pip install -e ".[dev]"
 pytest                               # 36 tests, Ollama is mocked, runs in under a second
+python scripts/check_vendor.py       # vendored JS/CSS still match their official releases
 python eval/run_eval.py --offline    # pipeline check without Ollama
 python eval/run_eval.py              # full run against your real models
 ```
@@ -123,8 +127,24 @@ browser ── fetch + SSE ──> FastAPI (adigpt/main.py)
                              └─ db.py       SQLite: WAL, FTS5, embeddings as float32 blobs
 ```
 
+The UI uses three unmodified, pinned front-end libraries (marked, DOMPurify, highlight.js) served from
+`static/vendor/`, so there is no build step and no CDN. Their versions, sources and SHA-256 hashes are in
+[static/vendor/VENDOR.md](static/vendor/VENDOR.md), and CI fails if any file changes.
+
 Vectors are searched by brute force with NumPy, which is fast for a personal corpus (tens of
 thousands of chunks) and needs no extension. Past roughly 100k chunks, swap in a vector index.
+
+## Layout
+
+```
+adigpt/          the application (see "How it works")
+static/          chat UI: index.html, app.js, styles.css
+static/vendor/   pinned third-party front-end libraries, with VENDOR.md
+eval/            golden questions, fictional corpus, run_eval.py, recorded results
+tests/           pytest suite (Ollama mocked)
+scripts/         repository checks (vendored file hashes)
+docs/            research behind the defaults
+```
 
 ## Limits
 
@@ -133,3 +153,8 @@ thousands of chunks) and needs no extension. Past roughly 100k chunks, swap in a
 - Files over 5 MB are skipped.
 - Long conversations drop their oldest turns once the context budget is full (no summaries yet).
 - Web search depends on `ddgs`, which scrapes public search engines and can be rate limited.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright © 2026 Aditya Tripathi.
+The vendored libraries in `static/vendor/` keep their own licenses.
