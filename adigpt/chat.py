@@ -13,7 +13,7 @@ from .config import Config
 from .db import DB
 from .memory import Memory, explicit_fact, extract_facts, looks_secret
 from .ollama import Ollama, OllamaError
-from .rag import ABSTAIN, Retriever, format_sources, verify_citations
+from .rag import ABSTAIN, Retriever, add_missing_citations, format_sources, verify_citations
 from .tools import TOOL_SPECS, run_tool
 
 CHARS_PER_TOKEN = 3.5  # rough, conservative estimate for budgeting
@@ -190,7 +190,12 @@ class ChatEngine:
         if grounded:
             meta["sources"] = public
         if sources:
+            answer, added = add_missing_citations(answer, sources, message)
+            if added:   # the UI replaces the streamed text with this one
+                yield {"type": "revision", "text": answer}
             meta["verify"] = verify_citations(answer, sources)
+            if added:
+                meta["verify"]["auto_cited"] = added
             yield {"type": "verify", **meta["verify"]}
         if not saved:
             mid = self.db.add_message(conv_id, "assistant", answer, meta)

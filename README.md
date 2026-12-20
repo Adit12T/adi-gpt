@@ -95,6 +95,9 @@ Result pages are fetched only from public addresses (never localhost or your loc
   results are cited the same way.
 - Under each grounded answer a badge reports the citation check: green when every paragraph
   cites a real source that shares its content, amber or red with the reason otherwise.
+- Small models sometimes answer correctly but leave out the citation ("38 minutes."). When one
+  source holds every number in that paragraph and most of its words, adi-gpt adds the `[S#]`
+  itself, and the badge says how many it added. Otherwise the paragraph stays uncited.
 - Documents → "Test retrieval" shows which passages a question would pull in, with scores.
 - The check is lexical. It catches missing, invented and off-topic citations; it cannot
   prove a sentence is true. Open the cited source for anything that matters.

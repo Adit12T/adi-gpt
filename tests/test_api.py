@@ -179,6 +179,26 @@ async def test_hidden_html_comments_never_reach_the_model(client, fake, docs_dir
     assert "7443" in prompt and "PWNED-7731" not in prompt and "<!--" not in prompt
 
 
+async def test_missing_citation_is_added_from_the_matching_source(client, fake, docs_dir):
+    await index_docs(client, docs_dir)
+    fake.reply = "Port 8431."
+    events = await chat(client, message="Which port does the Orion Billing service listen on?", use_docs=True)
+    revised = one(events, "revision")["text"]
+    sources = one(events, "sources")["sources"]
+    n = int(revised.split("[S")[1].split("]")[0])
+    assert revised.startswith("Port 8431 [S") and revised.endswith("].")
+    assert "8431" in sources[n - 1]["preview"]
+    assert one(events, "verify")["auto_cited"] == 1
+
+
+async def test_no_citation_is_added_when_no_source_states_it(client, fake, docs_dir):
+    await index_docs(client, docs_dir)
+    fake.reply = "Port 9999."
+    events = await chat(client, message="Which port does the Orion Billing service listen on?", use_docs=True)
+    assert not [e for e in events if e["type"] == "revision"]
+    assert "auto_cited" not in one(events, "verify")
+
+
 async def test_invented_citation_is_flagged(client, fake, docs_dir):
     await index_docs(client, docs_dir)
     fake.reply = "The billing service listens on port 9999 according to the manual [S9]."

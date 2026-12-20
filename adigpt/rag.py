@@ -380,3 +380,63 @@ def verify_citations(answer: str, sources: list[dict]) -> dict:
     return {"cited": [c for c in cited if c not in invalid], "invalid": invalid,
             "weak": sorted(weak), "checked": checked, "uncited": uncited,
             "abstained": ABSTAIN in answer, "ok": not invalid and uncited == 0 and not weak}
+
+
+_FENCE = re.compile(r"(```.*?```)", re.S)
+_PARA_SEP = re.compile(r"(\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s))")
+
+
+def add_missing_citations(answer: str, sources: list[dict], question: str = "") -> tuple[str, int]:
+    """Add [S#] to answer paragraphs that have none, when exactly what they say is in one source.
+
+    Small models often answer correctly but drop the citation ("38 minutes."). A paragraph gets a citation
+    only if one source holds every number it states and most of its words: 60%, or 75% for a short answer
+    with no number. Words are compared by stem, so "rotation" matches "rotates". The question's words break
+    ties between sources. Code blocks, headings and abstentions are left alone.
+    Returns the answer and how many citations were added.
+    """
+    if not sources or ABSTAIN in answer:
+        return answer, 0
+    def stems(text: str) -> set[str]:   # "rotation" and "rotates" both count as "rotat"
+        return {t[:5] for t in fts_terms(text)}
+
+    q_terms = stems(question) if question else set()
+    src_terms = [stems(" ".join([s.get("title", ""), s.get("heading") or "", s["text"]])) for s in sources]
+    added = 0
+
+    def cite(para: str) -> str:
+        nonlocal added
+        body = para.strip()
+        if not body or body.startswith("#") or _CITE.search(body):
+            return para
+        terms = stems(body)
+        if not terms:
+            return para
+        numbers = {t for t in fts_terms(body) if any(ch.isdigit() for ch in t)}
+        need = 0.75 if len(body.split()) < 8 and not numbers else 0.6   # numbers must all match anyway
+        best, best_score = 0, 0.0
+        for i, st in enumerate(src_terms, 1):
+            cover = len(terms & st) / len(terms)
+            if cover < need or not {n[:5] for n in numbers} <= st:
+                continue
+            score = cover + (0.5 * len(q_terms & st) / len(q_terms) if q_terms else 0.0)
+            if score > best_score:
+                best, best_score = i, score
+        if not best:
+            return para
+        added += 1
+        tail = len(para) - len(para.rstrip())
+        core = para[: len(para) - tail] if tail else para
+        if core and core[-1] in ".!?":
+            return f"{core[:-1]} [S{best}]{core[-1]}" + para[len(core):]
+        return f"{core} [S{best}]" + para[len(core):]
+
+    out = []
+    for block in _FENCE.split(answer):
+        if block.startswith("```"):
+            out.append(block)
+            continue
+        parts = _PARA_SEP.split(block)
+        out.append("".join(part if _PARA_SEP.fullmatch(part) else cite(part) for part in parts))
+    return "".join(out), added
+

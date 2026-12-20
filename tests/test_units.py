@@ -2,7 +2,15 @@ from adigpt.chat import needs_tools
 from adigpt.db import fts_query
 from adigpt.memory import explicit_fact, looks_secret
 from adigpt.prompts import system_prompt
-from adigpt.rag import MAX_CHARS, chunk_text, format_sources, parse_file, strip_hidden, verify_citations
+from adigpt.rag import (
+    MAX_CHARS,
+    add_missing_citations,
+    chunk_text,
+    format_sources,
+    parse_file,
+    strip_hidden,
+    verify_citations,
+)
 from adigpt.tools import calculator, current_datetime, run_tool
 
 
@@ -113,3 +121,27 @@ def test_needs_tools_only_for_arithmetic_and_dates():
     for q in ("Which port does Orion Billing listen on?", "Who owns the service?",
               "What happens after the last retry?", "Which EDI segments differ?"):
         assert not needs_tools(q), q
+
+
+def test_add_missing_citations_only_where_one_source_states_it():
+    sources = [
+        {"title": "runbook.md", "text": "Roll back with ./ops/rollback.sh on the ridgeline-prod cluster."},
+        {"title": "incident.md", "text": "The billing outage lasted 38 minutes and was caused by a timeout."},
+    ]
+    text, n = add_missing_citations("38 minutes.", sources, "How long was the billing outage?")
+    assert (text, n) == ("38 minutes [S2].", 1)
+    # a number that no source states, an abstention, code and an already cited paragraph stay as they are
+    assert add_missing_citations("45 minutes.", sources, "How long?") == ("45 minutes.", 0)
+    # a paraphrase still matches by stem and number; a wrong weekday does not
+    oncall = [{"title": "oncall.md", "text": "On-call rotates weekly on Mondays at 10:00."}]
+    assert add_missing_citations("The rotation changes on Mondays at 10:00.", oncall)[1] == 1
+    assert add_missing_citations("The rotation changes on Tuesdays at 11:00.", oncall)[1] == 0
+    assert add_missing_citations("NOT_IN_SOURCES", sources)[1] == 0
+    cited = "It lasted 38 minutes [S2].\n\n```sh\n./ops/rollback.sh 38 minutes\n```"
+    assert add_missing_citations(cited, sources) == (cited, 0)
+    # several paragraphs: each gets its own source
+    two = ("The outage lasted 38 minutes and was caused by a timeout.\n\n"
+           "Roll back with ./ops/rollback.sh on ridgeline-prod.")
+    text, n = add_missing_citations(two, sources)
+    assert n == 2 and "timeout [S2]." in text and "ridgeline-prod [S1]." in text
+    assert verify_citations(text, sources)["ok"]
