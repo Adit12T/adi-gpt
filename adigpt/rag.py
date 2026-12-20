@@ -27,8 +27,23 @@ RRF_K = 60
 
 
 # ---------------------------------------------------------------- parsing
+# Text a reader never sees (HTML comments in Markdown or HTML) is a common place to hide
+# instructions for a model, so it is dropped before indexing and before prompting.
+_HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+_HIDDEN_EXTS = (".md", ".markdown", ".html", ".htm")
+
+
+def strip_hidden(text: str) -> str:
+    return _HIDDEN.sub("", text)
+
+
 def parse_file(path: Path) -> str:
     ext = path.suffix.lower()
+    text = _parse_file(path, ext)
+    return strip_hidden(text) if ext in _HIDDEN_EXTS else text
+
+
+def _parse_file(path: Path, ext: str) -> str:
     if ext == ".pdf":
         from pypdf import PdfReader
         reader = PdfReader(str(path))
@@ -330,9 +345,12 @@ def format_sources(sources: list[dict]) -> str:
     parts = []
     for i, s in enumerate(sources, 1):
         label = s["title"] + (f" — {s['heading']}" if s.get("heading") else "")
+        text = s["text"]
+        if s.get("url") or str(s.get("title", "")).lower().endswith(_HIDDEN_EXTS):
+            text = strip_hidden(text)  # also covers documents indexed before parse-time stripping
         if s.get("url"):
             label += f" ({s['url']})"
-        parts.append(f"[S{i}] {label}\n{s['text']}")
+        parts.append(f"[S{i}] {label}\n{text}")
     return "<sources>\n" + "\n\n".join(parts) + "\n</sources>"
 
 

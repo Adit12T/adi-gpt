@@ -30,6 +30,7 @@ def hash_embedding(text: str) -> list[float]:
 class FakeOllama:
     def __init__(self):
         self.calls: list[dict] = []        # every /api/chat payload received
+        self.empty_with_tools = False      # mimic a small model whose tool call Ollama cannot parse
         self.embed_calls = 0
         self.embedded_texts = 0
         self.down = False
@@ -70,7 +71,9 @@ class FakeOllama:
             return httpx.Response(200, json={"message": {"role": "assistant", "content": content},
                                              "done": True})
         tool_calls = None
-        if self.reply is not None:
+        if self.empty_with_tools and body.get("tools"):
+            text = ""
+        elif self.reply is not None:
             text = self.reply
         elif last["role"] == "tool":
             text = f"The result is {last['content']}."

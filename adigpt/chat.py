@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -22,6 +23,17 @@ NO_SOURCES_TEXT = (
     f"{ABSTAIN}\n\nI couldn't find anything relevant in the selected sources, so I'm not "
     "answering from guesswork. Try rephrasing, index the document that covers this, or turn "
     "off **Strict** to let me answer from general knowledge.")
+
+
+_TOOL_HINT = re.compile(
+    r"\d\s*[-+*/x×÷^%]\s*\d|\d\s*%|\b(calculat\w*|compute|sum|total|average|percent(age)?|how many days"
+    r"|how long until|days (until|since|between)|today|tomorrow|yesterday|current (date|time)|what time)\b",
+    re.I)
+
+
+def needs_tools(message: str) -> bool:
+    """True when a question asks for arithmetic or the date, so the calculator or clock can help."""
+    return bool(_TOOL_HINT.search(message))
 
 
 @dataclass
@@ -114,7 +126,7 @@ class ChatEngine:
         # ---- build the prompt (stable prefix first, volatile parts last) ----
         messages = self._messages(req, s, conv_id, message, sources, grounded, incognito)
         model = s["chat_model"]
-        payload = self._payload(req, s, bool(sources), await self.ollama.capabilities(model))
+        payload = self._payload(req, s, bool(sources), await self.ollama.capabilities(model), message)
 
         # ---- generate, running tool calls between rounds --------------
         answer, thinking, tool_log = "", "", []
@@ -139,6 +151,12 @@ class ChatEngine:
                     if chunk.get("done"):
                         stats = _stats(chunk, stats)
                 answer += round_text
+                if not calls and not round_text.strip() and "tools" in payload:
+                    # Small models sometimes emit a tool call Ollama cannot parse, which arrives as an
+                    # empty reply. Ask again without tools instead of showing a blank answer.
+                    payload = {k: v for k, v in payload.items() if k != "tools"}
+                    stats["retried_without_tools"] = True
+                    continue
                 if not calls:
                     break
                 messages.append({"role": "assistant", "content": round_text, "tool_calls": calls})
@@ -223,8 +241,10 @@ class ChatEngine:
         system = prompts.system_prompt(req.mode, memories, s["custom_instructions"])
         user_content = message
         if sources:
-            user_content += ("\n\n" + prompts.grounding_rules(req.strict) + "\n\n"
-                             + format_sources(sources))
+            # Rules and sources first, the question last: small models (3B) answered NOT_IN_SOURCES
+            # for 4 of 5 answerable questions with the question first, and 0 of 5 this way.
+            user_content = (prompts.grounding_rules(req.strict) + "\n\n" + format_sources(sources)
+                            + "\n\nQuestion: " + message)
         elif grounded:
             user_content += ("\n\n(No relevant sources were found. Say so in one line, then "
                              "answer from general knowledge and flag any uncertainty.)")
@@ -241,8 +261,13 @@ class ChatEngine:
         return [{"role": "system", "content": system}, *reversed(kept),
                 {"role": "user", "content": user_content}]
 
-    def _payload(self, req: ChatRequest, s: dict, has_sources: bool, caps: list[str]) -> dict:
-        """Model options: mode temperature (max 0.2 with sources), thinking, tools."""
+    def _payload(self, req: ChatRequest, s: dict, has_sources: bool, caps: list[str],
+                 message: str = "") -> dict:
+        """Model options: mode temperature (max 0.2 with sources), thinking, tools.
+
+        With document sources, tools are offered only when the question asks for a calculation or
+        a date: on a 3B model, offering them anyway cut correct grounded answers from 7/10 to 2/10
+        (empty replies, tool-call JSON as text, false NOT_IN_SOURCES)."""
         mode_temp = prompts.MODES.get(req.mode, prompts.MODES["general"])["temperature"]
         temperature = s["temperature"] if s["temperature"] is not None else mode_temp
         if has_sources:
@@ -251,7 +276,7 @@ class ChatEngine:
                          "options": {"temperature": temperature, "num_ctx": s["num_ctx"]}}
         if "thinking" in caps:
             payload["think"] = bool(req.think)
-        if s["tools_enabled"] and "tools" in caps:
+        if s["tools_enabled"] and "tools" in caps and (not has_sources or needs_tools(message)):
             payload["tools"] = TOOL_SPECS
         return payload
 
