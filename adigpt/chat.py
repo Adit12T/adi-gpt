@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -18,6 +19,18 @@ from .tools import TOOL_SPECS, run_tool
 
 CHARS_PER_TOKEN = 3.5  # rough, conservative estimate for budgeting
 ANSWER_RESERVE_TOKENS = 1500
+LOOP_TAIL = 200       # characters compared when checking whether the model repeats itself
+
+
+def repeating(text: str) -> bool:
+    """True when the last LOOP_TAIL characters already appear twice earlier: the model is in a loop.
+
+    Ollama shifts the context when it fills, so a looping model never stops by itself (a 3B model
+    wrote 7,000+ tokens of one design answer in the ai-eval run)."""
+    if len(text) < 6 * LOOP_TAIL:
+        return False
+    tail = text[-LOOP_TAIL:]
+    return text.count(tail, 0, len(text) - LOOP_TAIL) >= 2
 MAX_TOOL_ROUNDS = 4
 NO_SOURCES_TEXT = (
     f"{ABSTAIN}\n\nI couldn't find anything relevant in the selected sources, so I'm not "
@@ -136,21 +149,33 @@ class ChatEngine:
         saved = False
         try:
             for _ in range(MAX_TOOL_ROUNDS):
-                round_text, calls = "", []
-                async for chunk in self.ollama.chat_stream({**payload, "messages": messages}):
-                    msg = chunk.get("message") or {}
-                    if msg.get("thinking"):
-                        thinking += msg["thinking"]
-                        yield {"type": "thinking", "text": msg["thinking"]}
-                    if msg.get("content"):
-                        if first_token is None:
-                            first_token = time.perf_counter() - started
-                        round_text += msg["content"]
-                        yield {"type": "token", "text": msg["content"]}
-                    calls += msg.get("tool_calls") or []
-                    if chunk.get("done"):
-                        stats = _stats(chunk, stats)
+                round_text, calls, checked = "", [], 0
+                # aclosing: the HTTP stream to Ollama is closed at once on a break, a Stop or a client
+                # that went away, so Ollama stops generating instead of finishing a reply nobody reads.
+                rounds = self.ollama.chat_stream({**payload, "messages": messages})
+                async with contextlib.aclosing(rounds) as stream:
+                    async for chunk in stream:
+                        msg = chunk.get("message") or {}
+                        if msg.get("thinking"):
+                            thinking += msg["thinking"]
+                            yield {"type": "thinking", "text": msg["thinking"]}
+                        if msg.get("content"):
+                            if first_token is None:
+                                first_token = time.perf_counter() - started
+                            round_text += msg["content"]
+                            yield {"type": "token", "text": msg["content"]}
+                            if len(round_text) - checked >= 50:
+                                checked = len(round_text)
+                                if repeating(round_text):
+                                    stats["stopped_repeating"] = True
+                                    break
+                        calls += msg.get("tool_calls") or []
+                        if chunk.get("done"):
+                            stats = _stats(chunk, stats)
                 answer += round_text
+                if stats.get("stopped_repeating"):
+                    yield {"type": "warning", "message": "Stopped: the model was repeating itself."}
+                    break
                 if not calls and not round_text.strip() and "tools" in payload:
                     # Small models sometimes emit a tool call Ollama cannot parse, which arrives as an
                     # empty reply. Ask again without tools instead of showing a blank answer.
@@ -278,7 +303,8 @@ class ChatEngine:
         if has_sources:
             temperature = min(float(temperature), 0.2)
         payload: dict = {"model": s["chat_model"], "keep_alive": self.cfg.keep_alive,
-                         "options": {"temperature": temperature, "num_ctx": s["num_ctx"]}}
+                         "options": {"temperature": temperature, "num_ctx": s["num_ctx"],
+                                     "num_predict": self.cfg.max_answer_tokens}}
         if "thinking" in caps:
             payload["think"] = bool(req.think)
         if s["tools_enabled"] and "tools" in caps and (not has_sources or needs_tools(message)):

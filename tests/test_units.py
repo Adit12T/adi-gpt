@@ -1,4 +1,4 @@
-from adigpt.chat import needs_tools
+from adigpt.chat import needs_tools, repeating
 from adigpt.db import fts_query
 from adigpt.memory import explicit_fact, looks_secret
 from adigpt.prompts import system_prompt
@@ -145,3 +145,9 @@ def test_add_missing_citations_only_where_one_source_states_it():
     text, n = add_missing_citations(two, sources)
     assert n == 2 and "timeout [S2]." in text and "ridgeline-prod [S1]." in text
     assert verify_citations(text, sources)["ok"]
+
+
+def test_repeating_detects_a_loop_but_not_a_long_answer():
+    assert repeating("Intro. " + "Retry with the same key and return the stored result. " * 30)
+    assert not repeating(" ".join(f"Line {i} explains a different part." for i in range(200)))
+    assert not repeating("short " * 10)

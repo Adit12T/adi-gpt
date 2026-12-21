@@ -48,7 +48,7 @@ async def test_plain_chat_streams_and_persists(client, fake):
     assert [m["role"] for m in conv["messages"]] == ["user", "assistant"]
     assert conv["title"] == "Hello there, how are you?"
     payload = fake.calls[-1]
-    assert payload["options"] == {"temperature": 0.6, "num_ctx": 8192}
+    assert payload["options"] == {"temperature": 0.6, "num_ctx": 8192, "num_predict": 4096}
     assert payload["keep_alive"] == "30m" and payload["think"] is False
     assert payload["messages"][0]["role"] == "system"
 
@@ -349,3 +349,21 @@ async def test_ui_is_served_with_security_headers(client):
     for asset in ("app.js", "styles.css", "vendor/marked.umd.js", "vendor/purify.min.js",
                   "vendor/highlight.min.js"):
         assert (await client.get(f"/static/{asset}")).status_code == 200
+
+
+async def test_a_looping_reply_is_stopped_and_answers_are_capped(client, fake):
+    loop = "The refund service checks the idempotency key before it calls the payment gateway again. "
+    fake.reply = "Here is the design. " + loop * 60
+    events = await chat(client, message="Design an idempotent refund endpoint")
+    text = text_of(events)
+    assert len(text) < len(fake.reply) / 3          # stopped well before the end of the loop
+    assert any(e["type"] == "warning" and "repeating" in e["message"] for e in events)
+    assert one(events, "done")["stats"]["stopped_repeating"] is True
+    assert fake.calls[-1]["options"]["num_predict"] == 4096
+
+
+async def test_a_long_reply_that_does_not_repeat_is_not_stopped(client, fake):
+    fake.reply = " ".join(f"Step {i}: configure part {i} of the service." for i in range(120))
+    events = await chat(client, message="List the steps")
+    assert text_of(events).strip() == fake.reply
+    assert not [e for e in events if e["type"] == "warning"]

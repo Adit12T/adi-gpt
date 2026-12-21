@@ -67,6 +67,7 @@ Copy `.env.example` to `.env`, or set environment variables.
 | `ADIGPT_EMBED_MODEL` | `nomic-embed-text` | Embedding model |
 | `ADIGPT_SMALL_MODEL` | *(chat model)* | Model for automatic memory extraction |
 | `ADIGPT_NUM_CTX` | `8192` | Context window sent on every request. Ollama's own default can be as low as 4K and silently cuts long prompts |
+| `ADIGPT_MAX_ANSWER_TOKENS` | `4096` | Longest answer. A reply that starts repeating itself is also stopped early, with a warning |
 | `ADIGPT_KEEP_ALIVE` | `30m` | How long Ollama keeps the model loaded |
 | `ADIGPT_ALLOWED_DIRS` | your home folder | Folders that may be indexed, separated by `:` (`;` on Windows) |
 | `ADIGPT_MIN_SIMILARITY` | `0.25` | Relevance floor for retrieved passages; tune it with the evaluation below |

@@ -32,6 +32,7 @@ class Config:
     # which avoids loading a second model into RAM.
     small_model: str = ""
     num_ctx: int = 8192
+    max_answer_tokens: int = 4096
     keep_alive: str = "30m"
     data_dir: Path = Path("data")
     # Folders the app may index. Defaults to the home directory.
@@ -62,6 +63,7 @@ class Config:
             embed_model=e("ADIGPT_EMBED_MODEL", cls.embed_model),
             small_model=e("ADIGPT_SMALL_MODEL", ""),
             num_ctx=int(e("ADIGPT_NUM_CTX", cls.num_ctx)),
+            max_answer_tokens=int(e("ADIGPT_MAX_ANSWER_TOKENS", cls.max_answer_tokens)),
             keep_alive=e("ADIGPT_KEEP_ALIVE", cls.keep_alive),
             data_dir=Path(e("ADIGPT_DATA_DIR", "data")).expanduser(),
             host=e("ADIGPT_HOST", cls.host),
