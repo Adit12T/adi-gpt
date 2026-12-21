@@ -88,7 +88,8 @@ function verifyBadge(v) {
   if (v.invalid && v.invalid.length) problems.push("cites missing source " + v.invalid.map((x) => "S" + x).join(", "));
   if (v.uncited) problems.push(`${v.uncited} of ${v.checked} paragraphs have no citation`);
   if (v.weak && v.weak.length) problems.push("weak match with " + v.weak.map((x) => "S" + x).join(", "));
-  if (!problems.length) return el("span", { className: "badge ok", textContent: "Citations check out" });
+  const added = v.auto_cited ? ` (${v.auto_cited} added by adi-gpt from the matching source)` : "";
+  if (!problems.length) return el("span", { className: "badge ok", textContent: "Citations check out" + added });
   return el("span", { className: "badge " + (v.invalid && v.invalid.length ? "bad" : "warn"),
     textContent: "Check this answer: " + problems.join("; ") });
 }
@@ -287,6 +288,7 @@ function handleEvent(ev, reply) {
   else if (ev.type === "thinking") meta.thinking = (meta.thinking || "") + ev.text;
   else if (ev.type === "sources") meta.sources = ev.sources;
   else if (ev.type === "tool") (meta.tools = meta.tools || []).push(ev);
+  else if (ev.type === "revision") reply.content = ev.text;
   else if (ev.type === "verify") meta.verify = ev;
   else if (ev.type === "warning") (meta.warnings = meta.warnings || []).push(ev.message);
   else if (ev.type === "error") meta.error = ev.message;
